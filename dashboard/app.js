@@ -16,7 +16,7 @@ const fmtPct = (x) => Math.round(x * 100) + '%';
 const fmtAge = (d) => (d >= 365 ? (d / 365).toFixed(1) + 'y (' + d + 'd)' : d + 'd');
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-const state = { view: 'board', verdict: '', tier: '', cap: 10000, share: 7.5, weeks: 12, search: '', cat: '', chain: '', sort: 'rank', detail: null };
+const state = { view: 'board', verdict: '', tier: '', cap: 10000, share: 7.5, weeks: 12, search: '', cat: '', chain: '', sort: 'farm', detail: null };
 
 // ---- economics, recomputed live from the stated assumptions ----
 const CHEAP = new Set(['Arbitrum One','Base','Optimism','Polygon','BNB Smart Chain','Solana','Avalanche','zkSync Era','Linea','Scroll','Mantle','Fantom','Gnosis','Blast','Mode','Sonic']);
@@ -104,7 +104,11 @@ function filteredRows() {
     (!state.cat || (r.category || 'None') === state.cat) &&
     (!state.chain || r.chains.includes(state.chain)) &&
     (!q || (r.name + ' ' + r.slug + ' ' + (r.category || '') + ' ' + r.chains.join(' ')).toLowerCase().includes(q)));
+  const tierOrder = { 'Worth farming': 0, Marginal: 1, Skip: 2 };
   const by = {
+    // Default face of the board: farmable rows first. Rank itself never moves — it is
+    // still the implied-value rank printed in the # column; this only orders the rows.
+    farm: (a, b) => tierOrder[a.e.verdict] - tierOrder[b.e.verdict] || b.r.implied_value_usd - a.r.implied_value_usd,
     rank: (a, b) => a.r.rank - b.r.rank,
     tvl: (a, b) => b.r.tvl_usd - a.r.tvl_usd,
     odds: (a, b) => b.r.token_odds - a.r.token_odds,
@@ -115,11 +119,29 @@ function filteredRows() {
   return rows.sort(by);
 }
 
+// The five Worth-farming rows that pay best per hands-on hour under the current plan
+// settings — the shortlist a reader acts on first. Recomputed with the sliders.
+function renderTopFarmable() {
+  const top = D.rows.map((r) => ({ r, e: economics(r) }))
+    .filter(({ e }) => e.verdict === 'Worth farming')
+    .sort((a, b) => b.e.nph - a.e.nph).slice(0, 5);
+  $('top-farmable').innerHTML = top.map(({ r, e }, i) =>
+    '<button class="farmcard" data-slug="' + esc(r.slug) + '"><span class="fc-n">' + (i + 1) + '</span>' +
+    '<span class="fc-name">' + esc(r.name) + '</span><span class="tier ' + r.tier + '">' + r.tier + '</span>' +
+    '<span class="fc-nph">' + fmtSigned(e.nph) + '/hr</span>' +
+    '<span class="fc-sub">rank #' + r.rank + ' · net ' + fmtSigned(e.net) + ' · odds ' + fmtPct(r.token_odds) + '</span></button>').join('');
+  document.querySelectorAll('#top-farmable .farmcard').forEach((b) => b.addEventListener('click', () => openDetail(b.dataset.slug)));
+}
+
 function renderBoard() {
+  renderTopFarmable();
   const rows = filteredRows();
   const totalTvl = D.rows.reduce((s, r) => s + r.tvl_usd, 0);
   const totalImp = D.rows.reduce((s, r) => s + r.implied_value_usd, 0);
-  $('board-meta').textContent = rows.length + ' of ' + D.rows.length + ' rows · ' + fmtUsd(totalTvl) + ' TVL · ' + fmtUsd(totalImp) + ' implied · click a row for its detail, peers and farm plan · Gas at typical per-transaction fees on each protocol\u2019s cheapest chain (Solana $0.40, L2s $0.40, Ethereum $3); hands-on: 36 min setup + exit, then 21 min/week.';
+  const sortNote = state.sort === 'farm'
+    ? 'Rows ordered farmable-first (verdict tier, then implied value); the # column is still the implied-value rank 1–' + D.rows.length + ' — pick “Rank (implied value)” for pure rank order. '
+    : '';
+  $('board-meta').textContent = rows.length + ' of ' + D.rows.length + ' rows · ' + fmtUsd(totalTvl) + ' TVL · ' + fmtUsd(totalImp) + ' implied · ' + sortNote + 'click a row for its detail, peers and farm plan · Gas at typical per-transaction fees on each protocol\u2019s cheapest chain (Solana $0.40, L2s $0.40, Ethereum $3); hands-on: 36 min setup + exit, then 21 min/week.';
   $('board-body').innerHTML = rows.map(({ r, e }) => {
     const g = r.change_7d === null ? '—' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '%';
     const gcls = r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg';
@@ -233,7 +255,14 @@ function init() {
   $('f-cat').addEventListener('change', (e) => { state.cat = e.target.value; renderBoard(); });
   $('f-chain').addEventListener('change', (e) => { state.chain = e.target.value; renderBoard(); });
   $('f-sort').addEventListener('change', (e) => { state.sort = e.target.value; renderBoard(); });
-  $('f-reset').addEventListener('click', () => location.hash = '');
+  $('f-reset').addEventListener('click', () => {
+    Object.assign(state, { verdict: '', tier: '', cap: 10000, share: 7.5, weeks: 12, search: '', cat: '', chain: '', sort: 'farm' });
+    $('f-tier').value = ''; $('f-cap').value = '10000'; $('f-share').value = '7.5'; $('f-share-v').textContent = '7.5%';
+    $('f-weeks').value = '12'; $('f-weeks-v').textContent = '12 WK'; $('f-search').value = '';
+    $('f-cat').value = ''; $('f-chain').value = ''; $('f-sort').value = 'farm';
+    document.querySelectorAll('#verdict-chips button').forEach((x) => x.classList.toggle('on', x.dataset.v === ''));
+    renderBoard();
+  });
   $('dl-csv').addEventListener('click', () => {
     const rows = filteredRows();
     download('radar-board.csv', 'rank,slug,name,tvl_usd,if_launches_usd,token_odds,implied_value_usd,verdict,net_usd,net_per_hour\n' + rows.map(({ r, e }) => [r.rank, r.slug, JSON.stringify(r.name), r.tvl_usd, r.if_launches_usd, r.token_odds, r.implied_value_usd, e.verdict, Math.round(e.net), Math.round(e.nph)].join(',')).join('\n'), 'text/csv');
@@ -252,7 +281,8 @@ function init() {
   }
   if (params.get('cat')) { state.cat = params.get('cat'); $('f-cat').value = state.cat; }
   if (params.get('tier')) { state.tier = params.get('tier'); $('f-tier').value = state.tier; }
-  if (params.get('sort')) { state.sort = params.get('sort'); $('f-sort').value = state.sort; }
+  if (params.get('sort')) { state.sort = params.get('sort'); }
+  $('f-sort').value = state.sort;
   showView(params.get('view') || 'board');
 }
 init();
