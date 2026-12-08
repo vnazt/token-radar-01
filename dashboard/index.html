@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="mark"></span><div>
+    <h1>Token Launch Radar</h1>
+    <p>Pre-token protocols ranked by what their launch would be worth if the record stayed as it is — and what to do about each one.</p>
+  </div></div>
+  <div class="snap" id="snap-meta"></div>
+</header>
+
+<section class="kpis" id="kpis"></section>
+<p class="formula" id="formula"></p>
+
+<section class="panel accounting">
+  <h2>Protocol accounting · every protocol accounted for</h2>
+  <div id="accounting"></div>
+</section>
+
+<p class="checks" id="checks"></p>
+
+<section class="triple">
+  <div class="panel"><h2>Value model · terms added in order</h2><div id="value-terms"></div></div>
+  <div class="panel"><h2>Token odds · terms added in order</h2><div id="odds-terms"></div></div>
+  <div class="panel"><h2>Range honesty · fitted size curve</h2><div id="range-honesty"></div></div>
+</section>
+
+<nav class="tabs" id="tabs">
+  <button data-view="board" class="on">Board</button>
+  <button data-view="ledger">Ledger · all protocols</button>
+  <button data-view="live">Live tokens · priced comps</button>
+  <button data-view="model">Model &amp; validation</button>
+</nav>
+
+<main id="view-board">
+  <div class="filters">
+    <div class="chips" id="verdict-chips"></div>
+    <label>TIER<select id="f-tier"><option value="">All tiers</option><option>WATCHLIST</option><option>OFF-LIST</option><option>EARLY</option></select></label>
+    <label>PLAN CAP<select id="f-cap"><option value="10000">$10K</option><option value="1000">$1K</option></select></label>
+    <label>DROP SHARE<input type="range" id="f-share" min="2" max="20" step="0.5" value="7.5"><span id="f-share-v">7.5%</span></label>
+    <label>HORIZON<input type="range" id="f-weeks" min="4" max="26" step="1" value="12"><span id="f-weeks-v">12 WK</span></label>
+    <label>SEARCH<input type="search" id="f-search" placeholder="name, slug, category, chain…"></label>
+    <label>CATEGORY<select id="f-cat"><option value="">All categories</option></select></label>
+    <label>CHAIN<select id="f-chain"><option value="">All chains</option></select></label>
+  </div>
+  <div class="sortbar">
+    <label>SORT<select id="f-sort">
+      <option value="rank">Rank (implied value)</option><option value="tvl">TVL</option>
+      <option value="odds">Token odds</option><option value="nph">Net / hour</option>
+      <option value="growth">7-day growth</option><option value="age">No-token age</option>
+    </select></label>
+    <button id="f-reset">Reset</button><button id="dl-csv">CSV</button><button id="dl-json">JSON</button>
+    <span class="board-meta" id="board-meta"></span>
+  </div>
+  <table class="board"><thead><tr>
+    <th># · RANGE</th><th>PROTOCOL</th><th>TVL</th><th>7D</th><th>NO-TOKEN AGE</th><th>TOKEN ODDS</th>
+    <th>IF IT LAUNCHES</th><th>IMPLIED VALUE · P25–P75</th><th>VERDICT · NET OF FEES</th><th>NET/HOUR</th>
+  </tr></thead><tbody id="board-body"></tbody></table>
+</main>
+
+<main id="view-ledger" hidden>
+  <div class="filters">
+    <label>DISPOSITION<select id="l-disp"><option value="">All dispositions</option><option>ranked</option><option>token recorded</option><option>set aside</option></select></label>
+    <label>SEARCH<input type="search" id="l-search" placeholder="name or slug…"></label>
+    <span class="board-meta" id="ledger-meta"></span>
+  </div>
+  <table class="board"><thead><tr><th>PROTOCOL</th><th>CATEGORY</th><th>TVL</th><th>DISPOSITION</th><th>DETAIL</th></tr></thead>
+  <tbody id="ledger-body"></tbody></table>
+</main>
+
+<main id="view-live" hidden>
+  <h2 class="subhead">Priced comps — the traded protocols the value line learned from</h2>
+  <table class="board"><thead><tr><th>PROTOCOL</th><th>CATEGORY</th><th>TVL</th><th>MARKET CAP</th><th>CURVE PRICE</th><th>ACTUAL / CURVE</th></tr></thead>
+  <tbody id="comps-body"></tbody></table>
+  <h2 class="subhead">Live tokens — already trading, never ranked</h2>
+  <table class="board"><thead><tr><th>PROTOCOL</th><th>SYMBOL</th><th>TVL</th><th>MARKET CAP</th></tr></thead>
+  <tbody id="live-body"></tbody></table>
+</main>
+
+<main id="view-model" hidden>
+  <div class="panel"><h2>How the numbers are made</h2><div id="assumptions"></div></div>
+  <div class="panel"><h2>The fitted curve against the comps</h2><div id="fit-plot"></div>
+  <p class="note">Each dot is a priced comp: actual market cap against the curve's price at its TVL and growth. The band is the P10–P90 range the leave-one-out misses earned.</p></div>
+</main>
+
+<main id="view-detail" hidden><button id="detail-back">← Board</button><div id="detail-body"></div></main>
+
+<footer><p id="foot"></p></footer>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
