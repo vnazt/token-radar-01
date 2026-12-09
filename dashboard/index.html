@@ -3,209 +3,50 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Pre-token protocols priced by launch value, with a farm plan each.">
-<title>Token Launch Radar</title>
+<title>Northbeam Radar — pre-token protocols ranked by implied launch value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="masthead">
-  <div class="masthead-inner">
-    <div class="brand">
-      <div class="brand-mark" aria-hidden="true"><span></span></div>
-      <div>
-        <h1>Token Launch Radar</h1>
-        <p class="tagline">Every pre-token protocol on the snapshot, priced by what its launch would be worth — and a farm plan for each one.</p>
-      </div>
-    </div>
-    <div class="masthead-side">
-      <p class="snapshot-line" id="snapshot-line"></p>
-      <p class="model-line" id="model-line"></p>
-      <div class="verdict-bar" id="verdict-bar" role="img" aria-label="Verdict mix"></div>
-      <p class="verdict-legend" id="verdict-legend"></p>
-    </div>
+<header class="mast">
+  <div class="mast-in">
+    <div class="brand"><span class="beam"></span><div>
+      <h1>Northbeam Radar</h1>
+      <p>Pre-token protocols ranked by what a launch would be worth if the record stayed as it is — and what to do about each one.</p>
+    </div></div>
+    <div class="mast-meta" id="mastMeta"></div>
   </div>
 </header>
-
-<main class="page">
-  <section class="kpi-strip" id="kpi-strip" aria-label="Model scorecard"></section>
-
-  <p class="formula-line">
-    Implied value = value if it launches (size curve + growth, fitted on the priced comps)
-    × Platt-calibrated token odds (from how long peers ran before recording one, recalibrated
-    out-of-fold). All three snapshot signals — TVL, 7-day growth and no-token age — drive every
-    row. Every coefficient is fitted on this snapshot and tested held-out.
-  </p>
-
-  <nav class="tabs" id="tabs" aria-label="Views">
-    <button type="button" data-tab="board" class="tab active">Board</button>
-    <button type="button" data-tab="ledger" class="tab">Ledger · all protocols</button>
-    <button type="button" data-tab="live" class="tab">Live tokens · priced comps</button>
-    <button type="button" data-tab="model" class="tab">Model &amp; validation</button>
+<main>
+  <section class="kpis" id="kpis"></section>
+  <p class="formula" id="formula"></p>
+  <section class="acct" id="acct"></section>
+  <section class="integrity" id="integrity"></section>
+  <section class="evidence" id="evidence">
+    <div class="panel" id="panelValue"></div>
+    <div class="panel" id="panelOdds"></div>
+    <div class="panel" id="panelBands"></div>
+  </section>
+  <nav class="tabs" id="tabs">
+    <button data-tab="board" class="on">Board</button>
+    <button data-tab="ledger">Ledger · all protocols</button>
+    <button data-tab="comps">Priced comps</button>
+    <button data-tab="model">Model &amp; validation</button>
   </nav>
-
-  <section id="view-board">
-    <div class="filters" id="filters">
-      <div class="pill-group" id="verdict-pills" role="group" aria-label="Verdict filter">
-        <button type="button" data-verdict="all" class="pill active">All <span id="pill-all-count"></span></button>
-        <button type="button" data-verdict="Worth farming" class="pill">Farm now</button>
-        <button type="button" data-verdict="Marginal" class="pill">Marginal</button>
-        <button type="button" data-verdict="Skip" class="pill">Skip</button>
-      </div>
-      <label class="filter-field">Category
-        <select id="filter-category"></select>
-      </label>
-      <label class="filter-field">Chain
-        <select id="filter-chain"></select>
-      </label>
-      <label class="filter-field">Tier
-        <select id="filter-tier">
-          <option value="all">All tiers</option>
-          <option value="WATCHLIST">Watchlist</option>
-          <option value="OFF-LIST">Off-list</option>
-          <option value="EARLY">Early</option>
-        </select>
-      </label>
-      <label class="filter-field">Implied ≥
-        <select id="filter-imp-min"></select>
-      </label>
-      <label class="filter-field">Implied ≤
-        <select id="filter-imp-max"></select>
-      </label>
-      <label class="filter-field slider-field">Odds ≥ <span class="slider-value" id="odds-value">0%</span>
-        <input type="range" id="filter-odds" min="0" max="90" step="5" value="0">
-      </label>
-      <label class="filter-field slider-field">Plan cap <span class="slider-value" id="cap-value">$10K</span>
-        <input type="range" id="filter-cap" min="1000" max="50000" step="1000" value="10000">
-      </label>
-      <label class="filter-field slider-field">Drop share <span class="slider-value" id="drop-value">7.5%</span>
-        <input type="range" id="filter-drop" min="1" max="20" step="0.5" value="7.5">
-      </label>
-      <label class="filter-field slider-field">Horizon <span class="slider-value" id="weeks-value">12 WK</span>
-        <input type="range" id="filter-weeks" min="4" max="26" step="1" value="12">
-      </label>
-      <label class="filter-field search-field">Search
-        <input type="search" id="filter-search" placeholder="name, slug, category, chain">
-      </label>
-    </div>
-
-    <section class="strip strip-farmable" aria-label="Top farmable now">
-      <h2>Top farmable now · best net per hands-on hour</h2>
-      <div class="strip-cards" id="top-farmable"></div>
-      <p class="strip-caption">The five Worth-farming protocols that pay best per hour under the plan settings above — click one for its full farm plan. The board opens farmable-first; rank itself stays by implied value.</p>
-    </section>
-
-    <section class="strip strip-watchlist" aria-label="Watchlist leaders">
-      <h2>Watchlist leaders · the floor, priced</h2>
-      <div class="strip-cards" id="watchlist-leaders"></div>
-      <p class="strip-caption">The five highest-ranked watchlist protocols. All 40 watchlist rows are on the board; the big ones read Skip because their TVL dilutes one farmer's slice — the plan arithmetic, not an omission.</p>
-    </section>
-
-    <div class="board-layout">
-      <div class="board-main">
-        <p class="board-meta" id="board-meta"></p>
-        <div class="board-controls">
-          <label class="sort-field">Sort
-            <select id="sort-select">
-              <option value="farmable">Farmable first (verdict, then value)</option>
-              <option value="rank">Rank (implied value)</option>
-              <option value="nph">Net per hour</option>
-              <option value="odds">Token odds</option>
-              <option value="tvl">TVL</option>
-              <option value="ifv">If it launches</option>
-              <option value="net">Expected net</option>
-            </select>
-          </label>
-          <button type="button" id="reset-filters" class="ghost-btn">Reset</button>
-          <span class="spacer"></span>
-          <button type="button" id="export-csv" class="ghost-btn">CSV</button>
-          <button type="button" id="export-json" class="ghost-btn">JSON</button>
-        </div>
-        <div class="table-wrap">
-          <table class="board-table" id="board-table">
-            <thead>
-              <tr>
-                <th data-sort="rank"># · Range</th>
-                <th>Protocol</th>
-                <th data-sort="tvl" class="num">TVL</th>
-                <th class="num">7D</th>
-                <th class="num">No-token age</th>
-                <th data-sort="odds">Token odds</th>
-                <th data-sort="ifv" class="num">If it launches</th>
-                <th data-sort="rank" class="num">Implied value · P25–P75</th>
-                <th data-sort="net">Verdict · net of fees</th>
-                <th data-sort="nph" class="num">Net/hour</th>
-              </tr>
-            </thead>
-            <tbody id="board-body"></tbody>
-          </table>
-        </div>
-      </div>
-      <aside class="rail" id="evidence-rail" aria-label="Evidence"></aside>
-    </div>
+  <section id="tabBoard">
+    <div class="leaders" id="leaders"></div>
+    <div class="filters" id="filters"></div>
+    <p class="boardmeta" id="boardMeta"></p>
+    <div class="tablewrap"><table class="board" id="boardTable"></table></div>
   </section>
-
-  <section id="view-detail" hidden>
-    <button type="button" id="detail-back" class="ghost-btn">← Board</button>
-    <div id="detail-content"></div>
-  </section>
-
-  <section id="view-ledger" hidden>
-    <div class="filters">
-      <label class="filter-field">Disposition
-        <select id="ledger-disposition">
-          <option value="all">All dispositions</option>
-          <option value="ranked">Ranked</option>
-          <option value="token recorded">Token recorded</option>
-          <option value="set aside">Set aside</option>
-        </select>
-      </label>
-      <label class="filter-field search-field">Search
-        <input type="search" id="ledger-search" placeholder="name, slug, category">
-      </label>
-    </div>
-    <p class="board-meta" id="ledger-meta"></p>
-    <div class="table-wrap">
-      <table class="board-table">
-        <thead>
-          <tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th>Disposition</th><th>Detail</th></tr>
-        </thead>
-        <tbody id="ledger-body"></tbody>
-      </table>
-    </div>
-  </section>
-
-  <section id="view-live" hidden>
-    <h2 class="view-title">Priced comps — the curve's training set</h2>
-    <p class="board-meta" id="comps-meta"></p>
-    <div class="table-wrap">
-      <table class="board-table">
-        <thead>
-          <tr><th>Comp</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Curve</th><th class="num">Actual / curve</th></tr>
-        </thead>
-        <tbody id="comps-body"></tbody>
-      </table>
-    </div>
-    <h2 class="view-title">Live tokens on the snapshot</h2>
-    <p class="board-meta" id="live-meta"></p>
-    <div class="table-wrap">
-      <table class="board-table">
-        <thead>
-          <tr><th>Token</th><th>Symbol</th><th class="num">TVL</th><th class="num">Market cap</th></tr>
-        </thead>
-        <tbody id="live-body"></tbody>
-      </table>
-    </div>
-  </section>
-
-  <section id="view-model" hidden>
-    <div id="model-content"></div>
-  </section>
-
-  <footer class="page-footer" id="page-footer"></footer>
+  <section id="tabLedger" hidden><div class="tablewrap"><table class="board" id="ledgerTable"></table></div></section>
+  <section id="tabComps" hidden><div class="tablewrap"><table class="board" id="compsTable"></table></div></section>
+  <section id="tabModel" hidden><div id="modelTab"></div></section>
+  <footer class="foot" id="foot"></footer>
 </main>
-
-<noscript><p style="padding:16px">The Token Launch Radar dashboard needs JavaScript to render the board from data.js.</p></noscript>
+<div class="scrim" id="scrim" hidden><div class="detail" id="detail"></div></div>
 <script src="../data.js"></script>
+<script src="model.js"></script>
+<script src="farm.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
