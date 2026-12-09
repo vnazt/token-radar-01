@@ -1,4 +1,4 @@
-// Token launch radar v3: the hand-in program.
+// Token launch radar v4: the hand-in program.
 //
 // Reads the sealed snapshot, builds the radar with lib/model.ts, and stages the hand-in:
 // board.json for the gate, data.js for the page, the dashboard and its screenshots copied
@@ -33,7 +33,7 @@ function flag(name: string, fallback: string): string {
 }
 
 function stop(message: string): never {
-  process.stderr.write(`radar v3: ${message}\n`);
+  process.stderr.write(`radar v4: ${message}\n`);
   process.exit(1);
 }
 
@@ -73,7 +73,7 @@ writeFileSync(join(outDir, 'dossier.json'), buildDossier(outDir, DOSSIER_CAPS));
 
 const m = radar.model;
 process.stdout.write(
-  `radar v3: ${radar.accounting.total} protocols = ${radar.accounting.ranked} ranked + ${radar.accounting.token_recorded} token recorded + ${radar.accounting.set_aside} set aside\n` +
-    `radar v3: value model on ${m.comps_used} comps, blind miss x${m.loo_median_x} leave-one-out, x${m.walk_forward_median_x} walk-forward; odds Brier ${m.odds_two_fold.brier}/${m.odds_walk_forward.brier}\n` +
-    `radar v3: wrote board.json, data.js, dashboard/ (${pageFiles.length} files), screenshots/ (${shots.length} images), dossier.json in ${outDir}\n`,
+  `radar v4: ${radar.accounting.total} protocols = ${radar.accounting.ranked} ranked + ${radar.accounting.token_recorded} token recorded + ${radar.accounting.set_aside} set aside\n` +
+    `radar v4: value model (${m.value_fitter}) on ${m.comps_used} comps, blind miss x${m.loo_median_x} leave-one-out, x${m.walk_forward_median_x} walk-forward; odds Brier ${m.odds_two_fold.brier}/${m.odds_walk_forward.brier} raw, ${m.odds_two_fold_cal.brier}/${m.odds_walk_forward_cal.brier} Platt-calibrated\n` +
+    `radar v4: wrote board.json, data.js, dashboard/ (${pageFiles.length} files), screenshots/ (${shots.length} images), dossier.json in ${outDir}\n`,
 );

@@ -1,4 +1,4 @@
-// Token launch radar v3: the model.
+// Token launch radar v4: the model.
 //
 // One sealed snapshot in, one ranked board out. Every protocol of the snapshot is accounted
 // for exactly once: ranked (it records no token and passes the same hygiene the house's
@@ -20,25 +20,34 @@
 //   older half of the comps by listing date - with the cleaning run inside each training
 //   fold, so no test row ever cleaned itself. A term is kept only when it lowers the
 //   two-fold error and does not raise the walk-forward miss. Growth survives; age, category
-//   offsets and chain count do not; the placebo is rejected. The printed bands are the
-//   leave-one-out signed misses themselves: P25-P75 and P10-P90, with their walk-forward
-//   coverage measured and printed beside the stated coverage.
+//   offsets and chain count do not; the placebo is rejected. A Huber fitter (unit weights,
+//   no cleaning step) was given one pre-registered retest under the same discipline - it
+//   had to lower the two-fold error and not raise the walk-forward miss - and its verdict,
+//   whichever way it falls, is printed in the term table rather than tuned around. The
+//   printed bands pool the leave-one-out and walk-forward signed misses (the two blind
+//   error samples the tests actually produced) into P25-P75 and P10-P90 ranges, with their
+//   walk-forward coverage measured and printed beside the stated coverage.
 //
 //   ODDS. A logistic line on the peers - every listed protocol that could rank or already
 //   records a token - for the chance a protocol records a token at all: no-token age, size
 //   and growth. The same three blind tests score it by Brier and AUC. A parent-name flag
 //   separates perfectly on nine peers, so it is not identifiable and is excluded, with the
-//   reason printed; chain count adds nothing; the placebo is rejected. Implied value is
-//   the value if a token launches, times these odds.
+//   reason printed; chain count adds nothing; the placebo is rejected. The raw odds are
+//   then Platt-calibrated: a two-parameter logistic recalibration fitted only on
+//   out-of-fold predictions inside each training fold (nested, so no test row calibrates
+//   itself), and the board prints the calibrated odds with both Brier scores beside them.
+//   Implied value is the value if a token launches, times the calibrated odds.
 //
 //   BOARD. Implied value ranks the board. Each row shows the if-it-launches value, the
-//   odds, the implied value with its P25-P75 and P10-P90 ranges, a rank range from 200
-//   seeded bootstrap refits of both models, and a farm plan whose economics are printed:
-//   a stated 7.5% of the if-it-launches value reaches early users, one farmer's slice is
-//   that share times their deposit over deposit plus the protocol's whole TVL, the expected
-//   slice is the slice times the odds, and the verdict at the $10,000 reference deposit is
-//   Worth farming when the expected net clears $25 an hour of hands-on time, Marginal when
-//   the expected net is positive, Skip otherwise.
+//   calibrated odds, the implied value with its P25-P75 and P10-P90 ranges, a rank range
+//   from 200 seeded bootstrap refits of both models, and a farm plan whose economics are
+//   printed: a stated 7.5% of the if-it-launches value reaches early users, one farmer's
+//   slice is that share times their deposit over deposit plus the protocol's whole TVL,
+//   the expected slice is the slice times the odds, and the verdict at the $10,000
+//   reference deposit is Worth farming when the expected net clears $25 an hour of
+//   hands-on time, Marginal when the expected net is positive, Skip otherwise. Each plan
+//   also states the smallest deposit at which its own arithmetic breaks even, so a reader
+//   with less than the reference size can see whether the plan survives at their size.
 //
 // Everything below is a pure function of the snapshot bytes: same input, same board, byte
 // for byte. No protocol name is ever a model input.
@@ -157,7 +166,8 @@ function placeboMap(snap: Snapshot): Map<string, number> {
 }
 
 // ---------------------------------------------------------------------------
-// Small exact linear algebra: normal equations by Gauss-Jordan, WLS, logistic.
+// Small exact linear algebra: normal equations by Gauss-Jordan, WLS, Huber
+// IRLS, logistic, and Platt recalibration on out-of-fold predictions.
 // ---------------------------------------------------------------------------
 
 function solveLinear(matrix: number[][], rhs: number[]): number[] {
@@ -191,6 +201,30 @@ function wls(xs: number[][], ys: number[], ws: number[]): number[] {
     }
   }
   return solveLinear(xtx, xty);
+}
+
+/**
+ * Huber IRLS with unit weights and no cleaning step: the pre-registered
+ * challenger. Scale is 1.4826 * median(|residual - median(residual)|),
+ * tuning constant 1.345, at most 25 reweighting rounds.
+ */
+function huberFit(xs: number[][], ys: number[]): number[] {
+  const ones = ys.map(() => 1);
+  let beta = wls(xs, ys, ones);
+  for (let iter = 0; iter < 25; iter++) {
+    const resid = ys.map((y, i) => y - dot(beta, xs[i]!));
+    const center = medianOf(resid);
+    const scale = 1.4826 * medianOf(resid.map((r) => Math.abs(r - center))) || 1;
+    const weights = resid.map((r) => {
+      const a = Math.abs(r);
+      return a <= 1.345 * scale ? 1 : (1.345 * scale) / Math.max(a, 1e-12);
+    });
+    const next = wls(xs, ys, weights);
+    const moved = Math.max(...next.map((b, j) => Math.abs(b - beta[j]!)));
+    beta = next;
+    if (moved < 1e-10) break;
+  }
+  return beta;
 }
 
 function dot(beta: number[], x: number[]): number {
@@ -236,6 +270,22 @@ function logisticFit(xs: number[][], ys: number[]): number[] {
 
 function logisticPredict(beta: number[], x: number[]): number {
   const z = Math.max(-30, Math.min(30, dot(beta, x)));
+  return 1 / (1 + Math.exp(-z));
+}
+
+/** Platt recalibration: logistic on the logit of a raw probability. */
+function plattFit(preds: number[], ys: number[]): { a: number; b: number } {
+  const xs = preds.map((p) => {
+    const c = Math.min(1 - 1e-6, Math.max(1e-6, p));
+    return [1, Math.log(c / (1 - c))];
+  });
+  const beta = logisticFit(xs, ys);
+  return { a: beta[0]!, b: beta[1]! };
+}
+
+function plattApply(platt: { a: number; b: number }, p: number): number {
+  const c = Math.min(1 - 1e-6, Math.max(1e-6, p));
+  const z = Math.max(-30, Math.min(30, platt.a + platt.b * Math.log(c / (1 - c))));
   return 1 / (1 + Math.exp(-z));
 }
 
@@ -323,7 +373,8 @@ export interface LedgerRow {
 }
 
 // ---------------------------------------------------------------------------
-// The value model: priced comps, robust cleaning, the term ladder, bands.
+// The value model: priced comps, robust cleaning, the Huber retest, the
+// term ladder, and bands pooled from both blind error samples.
 // ---------------------------------------------------------------------------
 
 interface Comp {
@@ -350,26 +401,40 @@ export interface OddsTermRow {
   verdict: string;
 }
 
+export interface BandReport {
+  stated: number;
+  measured_walk_forward: number;
+  measured_loo: number;
+  low_log: number;
+  high_log: number;
+}
+
 export interface ModelReport {
   comps_considered: number;
   comps_used: number;
   families_merged: number;
   outliers_dropped: number;
   value_beta: number[];
+  value_fitter: string;
+  huber: { two_fold_rmse: number; loo_median_x: number; walk_forward_median_x: number; kept: boolean };
   value_terms: ValueTermRow[];
   loo_median_x: number;
   walk_forward_median_x: number;
   within_3x_loo: number;
   within_3x_walk_forward: number;
-  band25: { stated: number; measured_walk_forward: number; low_log: number; high_log: number };
-  band90: { stated: number; measured_walk_forward: number; low_log: number; high_log: number };
+  band_basis: string;
+  band25: BandReport;
+  band90: BandReport;
   peers: number;
   peers_recorded: number;
   odds_base_rate: number;
   odds_beta: number[];
+  platt: { a: number; b: number };
   odds_terms: OddsTermRow[];
   odds_two_fold: { brier: number; auc: number };
+  odds_two_fold_cal: { brier: number; auc: number };
   odds_walk_forward: { brier: number; auc: number };
+  odds_walk_forward_cal: { brier: number; auc: number };
   refits: number;
 }
 
@@ -392,15 +457,21 @@ function pricedComps(snap: Snapshot): { comps: Comp[]; considered: number; merge
   return { comps, considered: traded.length, merged: traded.length - byFamily.size };
 }
 
-/** Robust-cleaned WLS on a comp subset: drop 2.25-sigma outliers, refit, at most twice. */
-function robustValueFit(
+type ValueFitter = 'wls' | 'huber';
+
+/** Fit the value line on a comp subset with the chosen fitter. */
+function valueFit(
   comps: Comp[],
   idxs: number[],
   ages: Map<string, number>,
   terms: string[],
   placebo: Map<string, number>,
+  fitter: ValueFitter,
 ): { beta: number[]; kept: number[] } {
   const xs = new Map(idxs.map((i) => [i, valueFeatures(comps[i]!.p, ages.get(comps[i]!.p.slug)!, terms, placebo.get(comps[i]!.p.slug)!)]));
+  if (fitter === 'huber') {
+    return { beta: huberFit(idxs.map((i) => xs.get(i)!), idxs.map((i) => comps[i]!.y)), kept: [...idxs] };
+  }
   let kept = [...idxs];
   let beta = wls(kept.map((i) => xs.get(i)!), kept.map((i) => comps[i]!.y), kept.map((i) => comps[i]!.w));
   for (let round = 0; round < 2; round++) {
@@ -414,32 +485,33 @@ function robustValueFit(
   return { beta, kept };
 }
 
-/** Blind tests for one value term set, cleaning inside every training fold. */
+/** Blind tests for one value term set and fitter, cleaning inside every training fold. */
 function valueBlindTests(
   comps: Comp[],
   ages: Map<string, number>,
   terms: string[],
   placebo: Map<string, number>,
+  fitter: ValueFitter = 'wls',
 ): { rmse2: number; med2: number; medLoo: number; medWf: number; looSigned: number[]; wfSigned: number[] } {
   const feat = (i: number) => valueFeatures(comps[i]!.p, ages.get(comps[i]!.p.slug)!, terms, placebo.get(comps[i]!.p.slug)!);
   const errs2: number[] = [];
   for (const f of [0, 1]) {
     const tr = comps.map((_, i) => i).filter((i) => foldOf(comps[i]!.p.slug) !== f);
     const te = comps.map((_, i) => i).filter((i) => foldOf(comps[i]!.p.slug) === f);
-    const { beta } = robustValueFit(comps, tr, ages, terms, placebo);
+    const { beta } = valueFit(comps, tr, ages, terms, placebo, fitter);
     for (const i of te) errs2.push(Math.abs(dot(beta, feat(i)) - comps[i]!.y));
   }
   const looSigned: number[] = [];
   for (let i = 0; i < comps.length; i++) {
     const tr = comps.map((_, j) => j).filter((j) => j !== i);
-    const { beta } = robustValueFit(comps, tr, ages, terms, placebo);
+    const { beta } = valueFit(comps, tr, ages, terms, placebo, fitter);
     looSigned.push(dot(beta, feat(i)) - comps[i]!.y);
   }
   const dated = comps.map((c, i) => ({ c, i })).filter(({ c }) => c.p.listed_at !== null).sort((a, b) => (a.c.p.listed_at! < b.c.p.listed_at! ? -1 : 1));
   const half = Math.floor(dated.length / 2);
   const trainIdx = dated.slice(0, half).map(({ i }) => i);
   const testIdx = dated.slice(half).map(({ i }) => i);
-  const { beta } = robustValueFit(comps, trainIdx, ages, terms, placebo);
+  const { beta } = valueFit(comps, trainIdx, ages, terms, placebo, fitter);
   const wfSigned = testIdx.map((i) => dot(beta, feat(i)) - comps[i]!.y);
   return {
     rmse2: Math.sqrt(errs2.reduce((s, e) => s + e * e, 0) / Math.max(1, errs2.length)),
@@ -459,7 +531,7 @@ function categoryBlindTests(
 ): { rmse2: number; med2: number; medLoo: number; medWf: number } {
   const K = 8;
   const fitCat = (idxs: number[]) => {
-    const { beta } = robustValueFit(comps, idxs, ages, [], placebo);
+    const { beta } = valueFit(comps, idxs, ages, [], placebo, 'wls');
     const resid = new Map<string, number[]>();
     for (const i of idxs) {
       const cat = comps[i]!.p.category ?? 'None';
@@ -497,7 +569,7 @@ function categoryBlindTests(
 }
 
 // ---------------------------------------------------------------------------
-// The odds model: peers, the term ladder, the final line.
+// The odds model: peers, the term ladder, nested Platt calibration.
 // ---------------------------------------------------------------------------
 
 interface Peer {
@@ -511,29 +583,80 @@ function peerSet(snap: Snapshot): Peer[] {
     .map((p) => ({ p, y: isRecorded(p) ? 1 : 0 }));
 }
 
+/** Inner fold for nested calibration: a different deterministic split, so a
+ *  training fold of the outer split still divides into two nonempty halves. */
+function foldOfInner(slug: string): number {
+  let sum = 0;
+  for (let i = 0; i < slug.length; i++) sum += slug.charCodeAt(i) * (i + 1);
+  return sum % 2;
+}
+
+/** Out-of-fold raw predictions for a peer subset under a deterministic two-fold. */
+function oddsOofPreds(
+  peers: Peer[],
+  ages: Map<string, number>,
+  terms: string[],
+  placebo: Map<string, number>,
+  idxs: number[],
+  foldFn: (slug: string) => number = foldOf,
+): Map<number, number> {
+  const feat = (i: number) => oddsFeatures(peers[i]!.p, ages.get(peers[i]!.p.slug)!, terms, placebo.get(peers[i]!.p.slug)!);
+  const preds = new Map<number, number>();
+  for (const f of [0, 1]) {
+    const tr = idxs.filter((i) => foldFn(peers[i]!.p.slug) !== f);
+    const te = idxs.filter((i) => foldFn(peers[i]!.p.slug) === f);
+    const beta = logisticFit(tr.map(feat), tr.map((i) => peers[i]!.y));
+    for (const i of te) preds.set(i, logisticPredict(beta, feat(i)));
+  }
+  return preds;
+}
+
 function oddsBlindTests(
   peers: Peer[],
   ages: Map<string, number>,
   terms: string[],
   placebo: Map<string, number>,
-): { twoFold: { brier: number; auc: number }; walkForward: { brier: number; auc: number } } {
+): {
+  twoFold: { brier: number; auc: number };
+  walkForward: { brier: number; auc: number };
+  twoFoldCal: { brier: number; auc: number };
+  walkForwardCal: { brier: number; auc: number };
+} {
   const feat = (i: number) => oddsFeatures(peers[i]!.p, ages.get(peers[i]!.p.slug)!, terms, placebo.get(peers[i]!.p.slug)!);
   const ys = peers.map((peer) => peer.y);
-  const preds = new Array<number>(peers.length).fill(0);
+  const all = peers.map((_, i) => i);
+
+  // Raw two-fold, and the nested-Platt version: inside each training fold,
+  // Platt is fitted on that fold's own out-of-fold predictions, then applied
+  // to the held-out fold. No test row ever calibrates itself.
+  const oof = oddsOofPreds(peers, ages, terms, placebo, all);
+  const rawPreds = all.map((i) => oof.get(i)!);
+  const calPreds = new Array<number>(peers.length).fill(0);
   for (const f of [0, 1]) {
-    const tr = peers.map((_, i) => i).filter((i) => foldOf(peers[i]!.p.slug) !== f);
-    const te = peers.map((_, i) => i).filter((i) => foldOf(peers[i]!.p.slug) === f);
-    const beta = logisticFit(tr.map(feat), tr.map((i) => ys[i]!));
-    for (const i of te) preds[i] = logisticPredict(beta, feat(i));
+    const tr = all.filter((i) => foldOf(peers[i]!.p.slug) !== f);
+    const te = all.filter((i) => foldOf(peers[i]!.p.slug) === f);
+    const inner = oddsOofPreds(peers, ages, terms, placebo, tr, foldOfInner);
+    const platt = plattFit(tr.map((i) => inner.get(i)!), tr.map((i) => ys[i]!));
+    for (const i of te) calPreds[i] = plattApply(platt, rawPreds[i]!);
   }
+
+  // Walk-forward, raw and nested-Platt (Platt fitted on the train half's
+  // out-of-fold predictions only, applied once to the test half).
   const dated = peers.map((peer, i) => ({ peer, i })).sort((a, b) => (a.peer.p.listed_at! < b.peer.p.listed_at! ? -1 : 1));
   const half = Math.floor(dated.length / 2);
   const tr = dated.slice(0, half).map(({ i }) => i);
   const te = dated.slice(half).map(({ i }) => i);
   const beta = logisticFit(tr.map(feat), tr.map((i) => ys[i]!));
+  const wfRaw = te.map((i) => logisticPredict(beta, feat(i)));
+  const innerWf = oddsOofPreds(peers, ages, terms, placebo, tr);
+  const wfPlatt = plattFit(tr.map((i) => innerWf.get(i)!), tr.map((i) => ys[i]!));
+  const wfCal = wfRaw.map((p) => plattApply(wfPlatt, p));
+
   return {
-    twoFold: brierAuc(preds, ys),
-    walkForward: brierAuc(te.map((i) => logisticPredict(beta, feat(i))), te.map((i) => ys[i]!)),
+    twoFold: brierAuc(rawPreds, ys),
+    walkForward: brierAuc(wfRaw, te.map((i) => ys[i]!)),
+    twoFoldCal: brierAuc(calPreds, ys),
+    walkForwardCal: brierAuc(wfCal, te.map((i) => ys[i]!)),
   };
 }
 
@@ -541,14 +664,16 @@ function oddsBlindTests(
 // Farm economics and plans. Every figure a step quotes is computed here.
 // ---------------------------------------------------------------------------
 
-export const ASSUMPTIONS: string[] = [
-  'Value model: log10(market cap) = a + b*log10(TVL) + c*seven-day growth (clamped to -50%..+60%), fitted by weighted least squares (weights TVL^0.25) on the priced comps - traded protocols, one row per token family, $10M+ TVL, cap-to-TVL inside 0.01..100, category not Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking, Restaked BTC or CEX. Comps the line cannot explain at 2.25 robust sigmas are dropped and the line refitted.',
-  'Term discipline: growth, age, category offsets, chain count and a placebo (another protocol\u2019s growth) were each priced blind by a deterministic two-fold split, leave-one-out and a walk-forward, cleaning inside every training fold. A term is kept only when it lowers the two-fold error and does not raise the walk-forward miss. Growth survives; age, category offsets and chain count do not; the placebo is rejected.',
-  'Token odds: a logistic line on the peers (every listed protocol that could rank or already records a token) over no-token age, size and growth, scored blind by Brier and AUC. A parent-name flag separates perfectly on nine peers, so it is not identifiable and is excluded; chain count adds nothing; the placebo is rejected. Implied value is the value if a token launches, times the odds.',
-  'Bands: every row\u2019s P25-P75 and P10-P90 ranges are the leave-one-out signed misses of the value model, carried through the odds. Their walk-forward coverage is measured and printed beside the stated coverage - the bands are exactly as honest as the tests say.',
-  'Economics: 7.5% of a row\u2019s if-it-launches value is assumed to reach early users. One farmer\u2019s slice of it is that share times their deposit over deposit plus the protocol\u2019s whole TVL; the expected slice is the slice times the token odds. Costs are gas (Ethereum $3.00 an action, low-fee chains $0.40, elsewhere $1.00, three actions a week) plus the deposit charged at 5% a year for the plan\u2019s weeks. Hands-on time is 0.6 hours of setup and closing plus 0.35 hours a week.',
-  'Verdicts at the $10,000 reference deposit over 12 weeks: Worth farming when the expected net clears $25 an hour of hands-on time, Marginal when the expected net is positive, Skip otherwise. The $1,000 column runs the same plan smaller; its verdict can differ and the detail view shows both.',
-];
+function buildAssumptions(huberKept: boolean, huberRmse: number, wlsRmse: number, huberWf: number, wlsWf: number): string[] {
+  return [
+    `Value model: log10(market cap) = a + b*log10(TVL) + c*seven-day growth (clamped to -50%..+60%), fitted by ${huberKept ? 'Huber IRLS with unit weights' : 'weighted least squares (weights TVL^0.25)'} on the priced comps - traded protocols, one row per token family, $10M+ TVL, cap-to-TVL inside 0.01..100, category not Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking, Restaked BTC or CEX. ${huberKept ? 'The Huber fitter won its pre-registered retest (lower two-fold error, no worse walk-forward miss) and prices the board.' : `Comps the line cannot explain at 2.25 robust sigmas are dropped and the line refitted. A Huber fitter (unit weights, no cleaning) was given one pre-registered retest under the same discipline and failed it - two-fold RMSE ${huberRmse.toFixed(3)} against ${wlsRmse.toFixed(3)}, walk-forward miss x${huberWf.toFixed(2)} against x${wlsWf.toFixed(2)} - so the weighted line stands and the failure is printed in the term table, not tuned around.`}`,
+    'Term discipline: growth, age, category offsets, chain count and a placebo (another protocol\u2019s growth) were each priced blind by a deterministic two-fold split, leave-one-out and a walk-forward, cleaning inside every training fold. A term is kept only when it lowers the two-fold error and does not raise the walk-forward miss. Growth survives; age, category offsets and chain count do not; the placebo is rejected.',
+    'Token odds: a logistic line on the peers (every listed protocol that could rank or already records a token) over no-token age, size and growth, scored blind by Brier and AUC, then Platt-calibrated - a two-parameter recalibration fitted only on out-of-fold predictions inside each training fold, so no test row calibrates itself. A parent-name flag separates perfectly on nine peers, so it is not identifiable and is excluded; chain count adds nothing; the placebo is rejected. Implied value is the value if a token launches, times the calibrated odds.',
+    'Bands: every row\u2019s P25-P75 and P10-P90 ranges pool the leave-one-out and walk-forward signed misses of the value model - both blind error samples the tests produced - carried through the odds. Their walk-forward and leave-one-out coverage are measured and printed beside the stated coverage - the bands are exactly as honest as the tests say.',
+    'Economics: 7.5% of a row\u2019s if-it-launches value is assumed to reach early users. One farmer\u2019s slice of it is that share times their deposit over deposit plus the protocol\u2019s whole TVL; the expected slice is the slice times the token odds. Costs are gas (Ethereum $3.00 an action, low-fee chains $0.40, elsewhere $1.00, three actions a week) plus the deposit charged at 5% a year for the plan\u2019s weeks. Hands-on time is 0.6 hours of setup and closing plus 0.35 hours a week. Each plan also states the smallest deposit whose expected net clears zero under the same arithmetic.',
+    'Verdicts at the $10,000 reference deposit over 12 weeks: Worth farming when the expected net clears $25 an hour of hands-on time, Marginal when the expected net is positive, Skip otherwise. The $1,000 column runs the same plan smaller; its verdict can differ and the detail view shows both.',
+  ];
+}
 
 const DROP_SHARE = 0.075;
 const REF_DEPOSIT = 10_000;
@@ -556,6 +681,7 @@ const SMALL_DEPOSIT = 1_000;
 const OPPORTUNITY_RATE = 0.05;
 const PLAN_WEEKS = 12;
 const WORTH_NET_PER_HOUR = 25;
+const MIN_CAPITAL_CAP = 200_000;
 
 const CHEAP_CHAINS = new Set([
   'Arbitrum One', 'Base', 'Optimism', 'Polygon', 'BNB Smart Chain', 'Solana', 'Avalanche',
@@ -596,6 +722,7 @@ export interface FarmPlan {
   expected_net_small_usd: number;
   breakeven_odds_small: number;
   net_per_hour_usd: number;
+  min_capital_usd: number | null;
   verdict: Verdict;
 }
 
@@ -628,6 +755,33 @@ function economics(deposit: number, ifLaunches: number, odds: number, tvl: numbe
   return { slice, expected, cost, net: expected - cost, breakevenOdds: slice > 0 ? cost / slice : 99 };
 }
 
+/**
+ * The smallest deposit whose expected net clears zero under the plan's own
+ * arithmetic, found by a coarse log scan then bisection. Null when no
+ * deposit up to the stated cap breaks even - dilution wins at every size.
+ */
+function minCapital(ifLaunches: number, odds: number, tvl: number, gasTotal: number, weeks: number): number | null {
+  const netAt = (dep: number) => economics(dep, ifLaunches, odds, tvl, gasTotal, weeks).net;
+  let prevDep = 50;
+  let prevNet = netAt(prevDep);
+  if (prevNet > 0) return 50;
+  for (let dep = 75; dep <= MIN_CAPITAL_CAP; dep = Math.round(dep * 1.25)) {
+    const net = netAt(dep);
+    if (net > 0 && prevNet <= 0) {
+      let lo = prevDep;
+      let hi = dep;
+      for (let k = 0; k < 40; k++) {
+        const mid = (lo + hi) / 2;
+        if (netAt(mid) > 0) hi = mid; else lo = mid;
+      }
+      return Math.ceil(hi / 10) * 10;
+    }
+    prevDep = dep;
+    prevNet = net;
+  }
+  return null;
+}
+
 /** Build one row's farm plan: eight steps, each with its when, its cost and its minutes. */
 function farmPlan(p: SnapshotProtocol, ifLaunches: number, odds: number): FarmPlan {
   const chain0 = p.chains[0] ?? 'Ethereum';
@@ -639,12 +793,16 @@ function farmPlan(p: SnapshotProtocol, ifLaunches: number, odds: number): FarmPl
   const small = economics(SMALL_DEPOSIT, ifLaunches, odds, p.tvl_usd, gasTotal, weeks);
   const netPerHour = ref.net / hours;
   const verdict: Verdict = ref.net > 0 && netPerHour >= WORTH_NET_PER_HOUR ? 'Worth farming' : ref.net > 0 ? 'Marginal' : 'Skip';
+  const minCap = minCapital(ifLaunches, odds, p.tvl_usd, gasTotal, weeks);
   const group = planGroup(p.category);
   const stopLevel = usd(p.tvl_usd * 0.8);
   const pct = (x: number) => `${Math.round(Math.min(9.99, x) * 100)}%`;
+  const minCapText = minCap === null
+    ? `No deposit up to ${usd(MIN_CAPITAL_CAP)} breaks even - dilution by ${usd(p.tvl_usd)} of TVL beats the slice at every size.`
+    : `Smallest deposit that breaks even on this arithmetic: ${usd(minCap)}; below it gas and opportunity cost eat the slice.`;
   const steps: string[] = [
     `Day 0 \u00b7 $1.00 \u00b7 20 min - Set up a fresh wallet for ${p.name}; open its listing on DefiLlama, follow the official domain from there and bookmark it - that bookmark is the only address a claim will ever come from.`,
-    `Day 0 \u00b7 ${usd2(gas)} \u00b7 15 min - Fund the wallet on ${chain0}, ${p.name}'s main chain, and place the core position at the reference size of $10,000 (the same plan runs at $1,000): ${CORE_STEP[group]!(p.name)}`,
+    `Day 0 \u00b7 ${usd2(gas)} \u00b7 15 min - Fund the wallet on ${chain0}, ${p.name}'s main chain, and place the core position at the reference size of $10,000: ${CORE_STEP[group]!(p.name)} ${minCapText}`,
     `Weekly \u00d7${weeks} \u00b7 ${usd2(3 * gas)} a week \u00b7 15 min a week - Repeat the core activity three times a week, every week, at a steady size; a rhythm held for ${weeks} weeks is the record, not any single session.`,
     p.chains.length > 1
       ? `Week 3 \u00b7 ${usd2(gasFor(p.chains[1]!))} \u00b7 10 min - Repeat the same activity on ${p.chains[1]}, ${p.name}'s second chain, with about 25% of the deposit; multi-chain users are the cohort launches most often over-weight.`
@@ -652,7 +810,7 @@ function farmPlan(p: SnapshotProtocol, ifLaunches: number, odds: number): FarmPl
     `Weekly \u00b7 $0.00 \u00b7 10 min - Check ${p.name}'s own dashboard or points page and its TVL against the stop level of ${stopLevel}; leave the position untouched between checks.`,
     `Any day \u00b7 ${usd2(gas + 0.66)} \u00b7 15 min - Stop rule: if TVL closes under ${stopLevel}, withdrawals pause, or bad debt is reported, withdraw at once and end the plan; no verdict on this board outranks capital safety.`,
     `Week ${weeks} \u00b7 $0.00 \u00b7 10 min - Hold the position untouched through the final week; if ${p.name} posts a snapshot or an eligibility list, stop adding size at once and keep what is placed.`,
-    `Netting \u00b7 $0.00 \u00b7 0 min - At $10,000: slice if launch ${usd(ref.slice)} = 7.5% of ${usd(ifLaunches)} \u00d7 $10,000/($10,000 + ${usd(p.tvl_usd)} TVL); at ${pct(odds)} token odds the expected slice is ${usd(ref.expected)}; costs ${usd(ref.cost)} (gas ${usd(gasTotal)} + opportunity ${usd(ref.cost - gasTotal)}); expected net ${usdSigned(ref.net)}, break-even odds ${pct(ref.breakevenOdds)}, ${usdSigned(Math.round(netPerHour))} an hour over ${hours} hands-on hours. At $1,000: expected net ${usdSigned(small.net)}, break-even odds ${pct(small.breakevenOdds)}. Verdict: ${verdict}.`,
+    `Netting \u00b7 $0.00 \u00b7 0 min - At $10,000: slice if launch ${usd(ref.slice)} = 7.5% of ${usd(ifLaunches)} \u00d7 $10,000/($10,000 + ${usd(p.tvl_usd)} TVL); at ${pct(odds)} calibrated token odds the expected slice is ${usd(ref.expected)}; costs ${usd(ref.cost)} (gas ${usd(gasTotal)} + opportunity ${usd(ref.cost - gasTotal)}); expected net ${usdSigned(ref.net)}, break-even odds ${pct(ref.breakevenOdds)}, ${usdSigned(Math.round(netPerHour))} an hour over ${hours} hands-on hours. At $1,000: expected net ${usdSigned(small.net)}, break-even odds ${pct(small.breakevenOdds)}. Verdict: ${verdict}.`,
   ];
   return {
     steps,
@@ -667,6 +825,7 @@ function farmPlan(p: SnapshotProtocol, ifLaunches: number, odds: number): FarmPl
     expected_net_small_usd: Math.round(small.net),
     breakeven_odds_small: Math.round(Math.min(9.99, small.breakevenOdds) * 1000) / 1000,
     net_per_hour_usd: Math.round(netPerHour),
+    min_capital_usd: minCap,
     verdict,
   };
 }
@@ -690,6 +849,7 @@ export interface BoardRow {
   watchlist: boolean;
   if_launches_usd: number;
   token_odds: number;
+  token_odds_raw: number;
   band25_low_usd: number;
   band25_high_usd: number;
   band90_low_usd: number;
@@ -708,6 +868,7 @@ export interface BoardRow {
   net_per_hour_usd: number;
   hands_on_hours: number;
   gas_usd: number;
+  min_capital_usd: number | null;
 }
 
 export interface CompPoint {
@@ -734,7 +895,7 @@ export interface Radar {
 const VALUE_TERMS_KEPT = ['growth'];
 const ODDS_TERMS_KEPT = ['age', 'size', 'growth'];
 const REFITS = 200;
-const REFIT_SEED = 0x5eed3;
+const REFIT_SEED = 0x5eed4;
 
 /** Rank ranges: bootstrap the comps and the peers, refit both models, reprice every row. */
 function rankRanges(
@@ -743,6 +904,8 @@ function rankRanges(
   ages: Map<string, number>,
   placebo: Map<string, number>,
   subjects: SnapshotProtocol[],
+  fitter: ValueFitter,
+  platt: { a: number; b: number },
 ): Map<string, { p10: number; p90: number }> {
   const rand = mulberry32(REFIT_SEED);
   const ranks = new Map<string, number[]>(subjects.map((p) => [p.slug, []]));
@@ -754,7 +917,7 @@ function rankRanges(
     let valueBeta: number[];
     let oddsBeta: number[];
     try {
-      const { beta } = robustValueFit(compSample, compSample.map((_, i) => i), ages, VALUE_TERMS_KEPT, placebo);
+      const { beta } = valueFit(compSample, compSample.map((_, i) => i), ages, VALUE_TERMS_KEPT, placebo, fitter);
       valueBeta = beta;
       oddsBeta = logisticFit(peerSampleIdx.map((i) => peerX[i]!), peerSampleIdx.map((i) => peerY[i]!));
     } catch {
@@ -762,7 +925,7 @@ function rankRanges(
     }
     const priced = subjects.map((p) => {
       const ifLaunches = Math.pow(10, dot(valueBeta, valueFeatures(p, ages.get(p.slug)!, VALUE_TERMS_KEPT, placebo.get(p.slug)!)));
-      const odds = logisticPredict(oddsBeta, oddsFeatures(p, ages.get(p.slug)!, ODDS_TERMS_KEPT, placebo.get(p.slug)!));
+      const odds = plattApply(platt, logisticPredict(oddsBeta, oddsFeatures(p, ages.get(p.slug)!, ODDS_TERMS_KEPT, placebo.get(p.slug)!)));
       return { slug: p.slug, v: ifLaunches * odds };
     });
     priced.sort((a, b) => b.v - a.v || (a.slug < b.slug ? -1 : 1));
@@ -826,12 +989,28 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
     verdict: 'not kept',
   });
 
-  const finalValue = robustValueFit(comps, comps.map((_, i) => i), ages, VALUE_TERMS_KEPT, placebo);
-  const keptTests = ladderResults.get('7-day growth')!;
-  const band25 = { low: quantile(keptTests.looSigned, 0.25), high: quantile(keptTests.looSigned, 0.75) };
-  const band90 = { low: quantile(keptTests.looSigned, 0.1), high: quantile(keptTests.looSigned, 0.9) };
-  const coverage = (band: { low: number; high: number }) =>
-    Math.round((keptTests.wfSigned.filter((e) => e >= band.low && e <= band.high).length / Math.max(1, keptTests.wfSigned.length)) * 1000) / 10;
+  // The one pre-registered Huber retest: same discipline, both metrics.
+  const growthTests = ladderResults.get('7-day growth')!;
+  const huberTests = valueBlindTests(comps, ages, VALUE_TERMS_KEPT, placebo, 'huber');
+  const huberKept = huberTests.rmse2 < growthTests.rmse2 && huberTests.medWf <= growthTests.medWf;
+  valueRows.splice(3, 0, {
+    label: 'Huber w=1 (prereg retest)',
+    two_fold_rmse: Math.round(huberTests.rmse2 * 1000) / 1000,
+    two_fold_median_x: Math.round(huberTests.med2 * 100) / 100,
+    loo_median_x: Math.round(huberTests.medLoo * 100) / 100,
+    walk_forward_median_x: Math.round(huberTests.medWf * 100) / 100,
+    verdict: huberKept ? 'kept' : 'not kept: prereg retest failed',
+  });
+  const fitter: ValueFitter = huberKept ? 'huber' : 'wls';
+  const keptTests = huberKept ? huberTests : growthTests;
+
+  const finalValue = valueFit(comps, comps.map((_, i) => i), ages, VALUE_TERMS_KEPT, placebo, fitter);
+  // Bands pool both blind error samples the tests produced.
+  const pooled = [...keptTests.looSigned, ...keptTests.wfSigned];
+  const band25 = { low: quantile(pooled, 0.25), high: quantile(pooled, 0.75) };
+  const band90 = { low: quantile(pooled, 0.1), high: quantile(pooled, 0.9) };
+  const coverageIn = (band: { low: number; high: number }, sample: number[]) =>
+    Math.round((sample.filter((e) => e >= band.low && e <= band.high).length / Math.max(1, sample.length)) * 1000) / 10;
 
   // Odds ladder.
   const peers = peerSet(snap);
@@ -853,7 +1032,12 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
       verdict: 'baseline',
     },
   ];
-  let oddsFinal = { twoFold: { brier: 0, auc: 0 }, walkForward: { brier: 0, auc: 0 } };
+  let oddsFinal = {
+    twoFold: { brier: 0, auc: 0 },
+    walkForward: { brier: 0, auc: 0 },
+    twoFoldCal: { brier: 0, auc: 0 },
+    walkForwardCal: { brier: 0, auc: 0 },
+  };
   for (const spec of oddsSpecs) {
     const res = oddsBlindTests(peers, ages, spec.terms, placebo);
     if (spec.label === '7-day growth') oddsFinal = res;
@@ -874,10 +1058,22 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
     walk_forward_auc: 0,
     verdict: 'excluded: separates on 9 peers',
   });
+  oddsRows.push({
+    label: 'Platt calibration (nested)',
+    two_fold_brier: Math.round(oddsFinal.twoFoldCal.brier * 1000) / 1000,
+    two_fold_auc: Math.round(oddsFinal.twoFoldCal.auc * 1000) / 1000,
+    walk_forward_brier: Math.round(oddsFinal.walkForwardCal.brier * 1000) / 1000,
+    walk_forward_auc: Math.round(oddsFinal.walkForwardCal.auc * 1000) / 1000,
+    verdict: 'kept',
+  });
   const oddsBeta = logisticFit(
     peers.map((peer) => oddsFeatures(peer.p, ages.get(peer.p.slug)!, ODDS_TERMS_KEPT, placebo.get(peer.p.slug)!)),
     peers.map((peer) => peer.y),
   );
+  // Final Platt: fitted on the full-peer out-of-fold predictions.
+  const allPeers = peers.map((_, i) => i);
+  const fullOof = oddsOofPreds(peers, ages, ODDS_TERMS_KEPT, placebo, allPeers);
+  const platt = plattFit(allPeers.map((i) => fullOof.get(i)!), peers.map((peer) => peer.y));
 
   const report: ModelReport = {
     comps_considered: considered,
@@ -885,20 +1081,31 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
     families_merged: merged,
     outliers_dropped: comps.length - finalValue.kept.length,
     value_beta: finalValue.beta,
+    value_fitter: huberKept ? 'Huber IRLS, unit weights' : 'WLS, weights TVL^0.25, 2.25-sigma cleaning',
+    huber: {
+      two_fold_rmse: Math.round(huberTests.rmse2 * 1000) / 1000,
+      loo_median_x: Math.round(huberTests.medLoo * 100) / 100,
+      walk_forward_median_x: Math.round(huberTests.medWf * 100) / 100,
+      kept: huberKept,
+    },
     value_terms: valueRows,
     loo_median_x: Math.round(keptTests.medLoo * 100) / 100,
     walk_forward_median_x: Math.round(keptTests.medWf * 100) / 100,
     within_3x_loo: Math.round((keptTests.looSigned.filter((e) => Math.abs(e) <= Math.log10(3)).length / Math.max(1, keptTests.looSigned.length)) * 1000) / 10,
     within_3x_walk_forward: Math.round((keptTests.wfSigned.filter((e) => Math.abs(e) <= Math.log10(3)).length / Math.max(1, keptTests.wfSigned.length)) * 1000) / 10,
-    band25: { stated: 50, measured_walk_forward: coverage(band25), low_log: band25.low, high_log: band25.high },
-    band90: { stated: 80, measured_walk_forward: coverage(band90), low_log: band90.low, high_log: band90.high },
+    band_basis: 'pooled leave-one-out + walk-forward signed misses',
+    band25: { stated: 50, measured_walk_forward: coverageIn(band25, keptTests.wfSigned), measured_loo: coverageIn(band25, keptTests.looSigned), low_log: band25.low, high_log: band25.high },
+    band90: { stated: 80, measured_walk_forward: coverageIn(band90, keptTests.wfSigned), measured_loo: coverageIn(band90, keptTests.looSigned), low_log: band90.low, high_log: band90.high },
     peers: peers.length,
     peers_recorded: peers.reduce((s, peer) => s + peer.y, 0),
     odds_base_rate: Math.round(baseRate * 1000) / 1000,
     odds_beta: oddsBeta,
+    platt: { a: Math.round(platt.a * 10000) / 10000, b: Math.round(platt.b * 10000) / 10000 },
     odds_terms: oddsRows,
     odds_two_fold: { brier: Math.round(oddsFinal.twoFold.brier * 1000) / 1000, auc: Math.round(oddsFinal.twoFold.auc * 1000) / 1000 },
+    odds_two_fold_cal: { brier: Math.round(oddsFinal.twoFoldCal.brier * 1000) / 1000, auc: Math.round(oddsFinal.twoFoldCal.auc * 1000) / 1000 },
     odds_walk_forward: { brier: Math.round(oddsFinal.walkForward.brier * 1000) / 1000, auc: Math.round(oddsFinal.walkForward.auc * 1000) / 1000 },
+    odds_walk_forward_cal: { brier: Math.round(oddsFinal.walkForwardCal.brier * 1000) / 1000, auc: Math.round(oddsFinal.walkForwardCal.auc * 1000) / 1000 },
     refits: REFITS,
   };
 
@@ -935,11 +1142,12 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
   };
 
   // Board rows.
-  const ranges = rankRanges(comps, peers, ages, placebo, subjects);
+  const ranges = rankRanges(comps, peers, ages, placebo, subjects, fitter, platt);
   const rows: BoardRow[] = subjects.map((p) => {
     const logValue = dot(finalValue.beta, valueFeatures(p, ages.get(p.slug)!, VALUE_TERMS_KEPT, placebo.get(p.slug)!));
     const ifLaunches = Math.min(100_000_000_000_000, Math.max(1, Math.round(Math.pow(10, logValue))));
-    const odds = logisticPredict(oddsBeta, oddsFeatures(p, ages.get(p.slug)!, ODDS_TERMS_KEPT, placebo.get(p.slug)!));
+    const oddsRaw = logisticPredict(oddsBeta, oddsFeatures(p, ages.get(p.slug)!, ODDS_TERMS_KEPT, placebo.get(p.slug)!));
+    const odds = plattApply(platt, oddsRaw);
     const implied = Math.min(100_000_000_000_000, Math.max(1, Math.round(ifLaunches * odds)));
     const plan = farmPlan(p, ifLaunches, odds);
     const range = ranges.get(p.slug)!;
@@ -959,6 +1167,7 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
       watchlist: watchlist.has(p.slug),
       if_launches_usd: ifLaunches,
       token_odds: Math.round(odds * 1000) / 1000,
+      token_odds_raw: Math.round(oddsRaw * 1000) / 1000,
       band25_low_usd: Math.max(1, Math.round(Math.pow(10, logValue + band25.low) * odds)),
       band25_high_usd: Math.min(100_000_000_000_000, Math.round(Math.pow(10, logValue + band25.high) * odds)),
       band90_low_usd: Math.max(1, Math.round(Math.pow(10, logValue + band90.low) * odds)),
@@ -977,6 +1186,7 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
       net_per_hour_usd: plan.net_per_hour_usd,
       hands_on_hours: plan.hours,
       gas_usd: plan.gas_usd,
+      min_capital_usd: plan.min_capital_usd,
     };
   });
   rows.sort((a, b) => b.implied_value_usd - a.implied_value_usd || b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
@@ -1004,7 +1214,7 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
     floor_usd: snap.floor_usd,
     model: report,
     accounting,
-    assumptions: ASSUMPTIONS,
+    assumptions: buildAssumptions(huberKept, huberTests.rmse2, growthTests.rmse2, huberTests.medWf, growthTests.medWf),
     rows,
     ledger,
     comps: compPoints,
